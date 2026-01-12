@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OnlyUs - Interactive Dating & Live Streams</title>
+
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#f472b6">
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('service-worker.js')
+    .then(()=>console.log("Service Worker Registered"))
+    .catch(err=>console.error("SW registration failed:", err));
+}
+</script>
+
+<style>
+body{margin:0;font-family:sans-serif;}
+.gradient-bg{background: linear-gradient(135deg,#a855f7,#f472b6);}
+.btn{background:white;color:#a855f7;font-weight:bold;padding:.5rem 1rem;border-radius:9999px;box-shadow:0 4px 6px rgba(0,0,0,.1);margin:.25rem;cursor:pointer;transition:transform .2s;}
+.btn:hover{transform:scale(1.05);}
+.promo-img{width:100%;border-radius:1rem;margin-bottom:1rem;}
+.wallet-bar{font-weight:bold;color:white;margin-bottom:0.5rem;}
+canvas{border-radius:1rem;}
+.leaderboard{background:white;color:#a855f7;padding:.5rem;margin:0.25rem;border-radius:1rem;}
+</style>
+</head>
+<body class="gradient-bg min-h-screen flex flex-col items-center justify-start">
+
+<div id="app" class="w-full max-w-md flex-1 flex flex-col items-center pt-6"></div>
+
+<div class="fixed bottom-0 w-full bg-white shadow-inner flex justify-around p-2">
+  <button id="tabHome" class="flex-1 text-center font-semibold text-purple-500">Home</button>
+  <button id="tabFilters" class="flex-1 text-center font-semibold">Filters</button>
+  <button id="tabWallet" class="flex-1 text-center font-semibold">Wallet</button>
+  <button id="tabPromo" class="flex-1 text-center font-semibold">Promo</button>
+</div>
+
+<script>
+// ---------- GLOBAL STATE ----------
+let userId = "user-"+Math.random().toString(36).substr(2,8);
+let wallet = 500;
+let verified = false;
+let verificationPassed = false;
+let facingMode = "user";
+let activeFaceFilters = [];
+let hostWallet = {coins:0};
+let localStream = null;
+
+// ---------- LEADERBOARD ----------
+let leaderboard = [
+  {name:"Host1", coins:1200},
+  {name:"Host2", coins:850},
+  {name:"Host3", coins:400}
+];
+
+// ---------- UI HELPERS ----------
+function clearApp(){document.getElementById("app").innerHTML="";}
+function createButton(text,onClick){const btn=document.createElement("button");btn.innerText=text;btn.className="btn";btn.onclick=onClick;return btn;}
+function updateWalletUI(){document.querySelectorAll(".wallet-bar").forEach(wb=>{wb.innerText=`💎 Wallet: ${wallet} coins`;});}
+
+// ---------- TAB EVENTS ----------
+document.getElementById("tabHome").onclick=showHome;
+document.getElementById("tabFilters").onclick=showFilterCreator;
+document.getElementById("tabWallet").onclick=showWallet;
+document.getElementById("tabPromo").onclick=showPromo;
+
+// ---------- VERIFICATION ----------
+function showVerification(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  appDiv.innerHTML=`<h2 class="text-2xl font-bold text-white mb-2">Verify Your Account</h2>
+  <p class="text-white mb-2">Take a selfie to verify</p>`;
+  const video=document.createElement("video"); video.autoplay=true; video.width=300; video.height=300; video.id="verifyVideo"; video.className="rounded-lg mb-2"; appDiv.appendChild(video);
+  appDiv.appendChild(createButton("Take Photo",()=>{verificationPassed=true; verified=true; showHome();}));
+  appDiv.appendChild(createButton("Switch Camera",switchCamera));
+  navigator.mediaDevices.getUserMedia({video:{facingMode}, audio:false}).then(stream=>{video.srcObject=stream; localStream=stream;}).catch(()=>{alert("Camera required.")});
+}
+function switchCamera(){facingMode = (facingMode==="user")?"environment":"user"; navigator.mediaDevices.getUserMedia({video:{facingMode}, audio:false}).then(stream=>{document.getElementById("verifyVideo").srcObject=stream; localStream=stream;});}
+
+// ---------- FACE FILTERS ----------
+let videoElement, canvasElement, canvasCtx;
+async function setupFaceTracking(videoEl,canvasEl){
+  videoElement=videoEl; canvasElement=canvasEl; canvasCtx=canvasEl.getContext("2d");
+  const faceMesh = new FaceMesh.FaceMesh({locateFile:(file)=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`});
+  faceMesh.setOptions({maxNumFaces:1, refineLandmarks:true, minDetectionConfidence:0.5, minTrackingConfidence:0.5});
+  faceMesh.onResults(onFaceResults);
+  const camera = new Camera.Camera(videoElement,{onFrame:async()=>{await faceMesh.send({image:videoElement});},width:320,height:320});
+  camera.start();
+}
+function onFaceResults(results){
+  canvasCtx.save(); canvasCtx.clearRect(0,0,canvasElement.width,canvasElement.height); canvasCtx.drawImage(results.image,0,0,canvasElement.width,canvasElement.height);
+  if(results.multiFaceLandmarks.length>0){
+    const landmarks=results.multiFaceLandmarks[0];
+    activeFaceFilters.forEach(f=>{
+      let x=0,y=0;
+      if(f.anchor==="nose"){x=landmarks[1].x*canvasElement.width;y=landmarks[1].y*canvasElement.height;}
+      else if(f.anchor==="forehead"){x=landmarks[10].x*canvasElement.width;y=landmarks[10].y*canvasElement.height;}
+      else if(f.anchor==="eyes"){x=(landmarks[33].x+landmarks[263].x)/2*canvasElement.width;y=(landmarks[33].y+landmarks[263].y)/2*canvasElement.height;}
+      canvasCtx.drawImage(f.img,x-f.img.width*f.scale/2,y-f.img.height*f.scale/2,f.img.width*f.scale,f.img.height*f.scale);
+    });
+  }
+  canvasCtx.restore();
+}
+
+// ---------- HOME ----------
+function showHome(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  const walletBar=document.createElement("div"); walletBar.className="wallet-bar"; walletBar.innerText=`💎 Wallet: ${wallet} coins`; appDiv.appendChild(walletBar);
+
+  appDiv.appendChild(createButton("Go Live / Host Stream",()=>alert("Starting host stream...")));
+  appDiv.appendChild(createButton("Browse Streams", ()=>alert("Browsing streams...")));
+  appDiv.appendChild(createButton("Random AR Match",()=>alert("Matching...")));
+  appDiv.appendChild(createButton("Mini-Game",()=>startMiniGameMultiplayer()));
+  showLeaderboard();
+}
+
+// ---------- LEADERBOARD ----------
+function showLeaderboard(){
+  const appDiv=document.getElementById("app");
+  const lbTitle=document.createElement("h3"); lbTitle.innerText="🏆 Top Hosts"; lbTitle.className="text-white font-bold mt-2";
+  appDiv.appendChild(lbTitle);
+  leaderboard.sort((a,b)=>b.coins-a.coins);
+  leaderboard.forEach(h=>{
+    const div=document.createElement("div"); div.className="leaderboard"; div.innerText=`${h.name}: ${h.coins} coins`; appDiv.appendChild(div);
+  });
+}
+
+// ---------- WALLET ----------
+function showWallet(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  appDiv.appendChild(createButton("Buy Coins", buyCoinsUI));
+  appDiv.appendChild(createButton("Send Gift to Host",()=>sendGiftMultiplayer("Host1",50)));
+  appDiv.appendChild(createButton("Redeem Coins as Host",()=>redeemCoins(hostWallet)));
+  const walletBar=document.createElement("div"); walletBar.className="wallet-bar"; walletBar.innerText=`💎 Wallet: ${wallet} coins`; appDiv.appendChild(walletBar);
+}
+
+// ---------- COINS & GIFTS ----------
+function buyCoinsUI() {
+  const amount = prompt("Choose package:\n1) 100 Coins - $1\n2) 500 Coins - $4\n3) 1000 Coins - $7");
+  if(!amount) return;
+  let coinsToAdd=0;
+  if(amount==="1"){coinsToAdd=100;} else if(amount==="2"){coinsToAdd=500;} else if(amount==="3"){coinsToAdd=1000;} 
+  else {alert("Invalid selection"); return;}
+  wallet+=coinsToAdd;
+  updateWalletUI();
+  alert(`Purchased ${coinsToAdd} coins!`);
+}
+function sendGiftMultiplayer(hostName, giftCoins){
+  if(wallet<giftCoins){alert("Not enough coins!"); return;}
+  wallet-=giftCoins;
+  leaderboard.forEach(h=>{if(h.name===hostName) h.coins+=giftCoins;});
+  updateWalletUI(); showGiftAnimation();
+  showLeaderboard();
+}
+function redeemCoins(hostWallet){
+  if(hostWallet.coins <=0){alert("No coins to redeem!"); return;}
+  const amount=parseInt(prompt(`You have ${hostWallet.coins} coins. How many do you want to redeem?`));
+  if(amount>hostWallet.coins){alert("Not enough coins!"); return;}
+  const method=prompt("Choose payout method: paypal/venmo/cashapp/bank/giftcard");
+  hostWallet.coins -= amount;
+  updateWalletUI();
+  alert(`Redeemed ${amount} coins via ${method}.`);
+}
+
+// ---------- GIFT ANIMATION ----------
+function showGiftAnimation(){
+  const gift=document.createElement("div"); gift.innerText="💎"; gift.style.position="fixed"; gift.style.bottom="50px"; gift.style.left="50%"; gift.style.fontSize="2rem"; gift.style.transition="all 1s ease-out";
+  document.body.appendChild(gift);
+  setTimeout(()=>{gift.style.bottom="300px"; gift.style.opacity="0";},50);
+  setTimeout(()=>{gift.remove();},1050);
+}
+
+// ---------- MULTIPLAYER MINI-GAME ----------
+function startMiniGameMultiplayer(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  const canvas=document.createElement("canvas"); canvas.width=250; canvas.height=250; canvas.id="gameCanvas"; appDiv.appendChild(canvas);
+  const ctx=canvas.getContext("2d");
+  let coinX=Math.random()*230, coinY=0, score=0;
+  if(window.gameInterval) clearInterval(window.gameInterval);
+  window.gameInterval=setInterval(()=>{
+    ctx.clearRect(0,0,250,250);
+    ctx.fillStyle="gold"; ctx.beginPath(); ctx.arc(coinX,coinY,15,0,Math.PI*2); ctx.fill();
+    coinY+=5; if(coinY>250){coinY=0; coinX=Math.random()*230;} ctx.fillStyle="black"; ctx.fillText("Score: "+score,10,20);
+  },30);
+  canvas.onclick=e=>{
+    const rect=canvas.getBoundingClientRect(); const mx=e.clientX-rect.left; const my=e.clientY-rect.top;
+    if(Math.hypot(mx-coinX,my-coinY)<15){score+=1; coinY=0; coinX=Math.random()*230;}
+  }
+}
+
+// ---------- FILTERS TAB ----------
+function showFilterCreator(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  appDiv.innerHTML=`<h2 class="text-2xl font-bold text-white mb-2">AR Filter Creator</h2>
+  <p class="text-white mb-2">Create your own filters!</p>`;
+}
+
+// ---------- PROMO TAB ----------
+function showPromo(){
+  clearApp();
+  const appDiv=document.getElementById("app");
+  const title=document.createElement("h2"); title.className="text-2xl font-bold text-white mb-2"; title.innerText="OnlyUs Launch Graphics & Demos"; appDiv.appendChild(title);
+
+  const img=document.createElement("img"); img.src="assets/A_collection_of_promotional_graphics_for_the_OnlyU.png"; img.className="promo-img"; appDiv.appendChild(img);
+
+  const gameBtn=createButton("Start Mini-Game Demo",()=>startMiniGameMultiplayer()); appDiv.appendChild(gameBtn);
+}
+
+// ---------- INITIAL START ----------
+if(!verified || !verificationPassed){showVerification();}else{showHome();}
+</script>
+</body>
+</html>
